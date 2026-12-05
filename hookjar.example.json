@@ -1,0 +1,28 @@
+{
+  "rules": [
+    {
+      "path": "/webhooks/github",
+      "methods": ["POST"],
+      "status": 202,
+      "secret": "dev-github-secret",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Webhook-Mock": "github"
+      },
+      "body": {
+        "accepted": true,
+        "source": "github"
+      }
+    },
+    {
+      "path": "/webhooks/slow",
+      "methods": ["POST"],
+      "status": 200,
+      "delay_ms": 250,
+      "body": {
+        "ok": true,
+        "delayed": true
+      }
+    }
+  ]
+}
