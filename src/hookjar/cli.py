@@ -410,6 +410,43 @@ def cmd_sim(args: argparse.Namespace) -> int:
         return 2
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    store = RequestStore(args.db)
+    try:
+        data = store.stats()
+        if args.json:
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+            return 0
+        print(f"Total      : {data['total']}")
+        print(
+            f"Statuses   : 2xx={data['status_2xx']}  4xx={data['status_4xx']}  5xx={data['status_5xx']}"
+        )
+        print(f"Avg time   : {data['avg_duration_ms']:.2f} ms")
+        print(
+            f"Signatures : verified={data['verified_signatures']}  mismatch={data['mismatch_signatures']}"
+        )
+        if data["top_paths"]:
+            print("\nTop paths:")
+            for entry in data["top_paths"]:
+                print(f"  {entry['count']:>4}  {entry['path']}")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_delete(args: argparse.Namespace) -> int:
+    store = RequestStore(args.db)
+    try:
+        rec = store.get(args.id)
+        if rec is None or not store.delete(rec.id):
+            print(f"request not found: {args.id}", file=sys.stderr)
+            return 1
+        print(f"deleted {rec.id}")
+        return 0
+    finally:
+        store.close()
+
+
 def cmd_clear(args: argparse.Namespace) -> int:
     store = RequestStore(args.db)
     try:
@@ -522,6 +559,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("--seed", type=int, default=None, help="PRNG seed for repeatable streams")
     p_sim.add_argument("-q", "--quiet", action="store_true", help="Suppress per-request output")
     p_sim.set_defaults(func=cmd_sim)
+
+    p_stats = sub.add_parser("stats", help="Show summary counts and top captured paths")
+    p_stats.add_argument("--json", action="store_true", help="Output JSON")
+    p_stats.add_argument("--db", default=db_default, help="SQLite DB file path")
+    p_stats.set_defaults(func=cmd_stats)
+
+    p_del = sub.add_parser("delete", help="Delete one captured request by ID or unique prefix")
+    p_del.add_argument("id", help="Request ID or unique prefix")
+    p_del.add_argument("--db", default=db_default, help="SQLite DB file path")
+    p_del.set_defaults(func=cmd_delete)
 
     p_clear = sub.add_parser("clear", help="Delete all stored requests")
     p_clear.add_argument("--db", default=db_default, help="SQLite DB file path")

@@ -1374,6 +1374,7 @@
       methodFilter: '',
       search: '',
       paused: false,
+      pausedMissed: 0,
       redact: true,
       simRunning: false,
       forwardTo: '',
@@ -1763,7 +1764,22 @@
     function renderList() {
       const container = $('reqList');
       if (state.items.length === 0) {
-        container.innerHTML = '<div class="req-empty-msg">No matching requests</div>';
+        const hasFilter = Boolean(state.methodFilter || state.search);
+        container.innerHTML = hasFilter
+          ? '<div class="req-empty-msg"><div>No matching requests</div><button class="small" id="clearFiltersBtn">Reset filters</button></div>'
+          : '<div class="req-empty-msg">No matching requests</div>';
+        const resetBtn = $('clearFiltersBtn');
+        if (resetBtn) {
+          resetBtn.addEventListener('click', () => {
+            state.methodFilter = '';
+            state.search = '';
+            $('searchInput').value = '';
+            $('methodBar').querySelectorAll('.chip').forEach((b) => {
+              b.classList.toggle('active', (b.dataset.method || '') === '');
+            });
+            fetchRequests();
+          });
+        }
         return;
       }
       container.innerHTML = state.items.map((r) => {
@@ -1847,11 +1863,27 @@
       }
     }
 
+    function loadSavedReplayUrl() {
+      try {
+        return localStorage.getItem('hookjar_replay_url') || '';
+      } catch {
+        return '';
+      }
+    }
+
+    function saveReplayUrl(url) {
+      try {
+        if (url) localStorage.setItem('hookjar_replay_url', url);
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+    }
+
     function renderDetail() {
       const d = state.detail;
       if (!d) return;
       const target = d.query_string ? `${d.path}?${d.query_string}` : d.path;
-      const defaultReplay = d.forwarded_to || state.forwardTo || 'http://localhost:3000';
+      const defaultReplay = d.forwarded_to || state.forwardTo || loadSavedReplayUrl() || 'http://localhost:3000';
       const respStatus = Number(d.response_status) || 0;
       const bodySize = Number(d.body_size) || 0;
       const durMs = Number(d.duration_ms) || 0;
@@ -1875,7 +1907,10 @@
               <span class="detail-path">${esc(target)}</span>
               <span class="status-pill ${statusClass(respStatus)}">${respStatus}</span>
             </div>
-            <button class="small" id="compareWithBtn" title="Compare this request with another">Compare with...</button>
+            <div class="header-right">
+              <button class="small" id="compareWithBtn" title="Compare this request with another">Compare with...</button>
+              <button class="small danger" id="deleteReqBtn" title="Delete this request">Delete</button>
+            </div>
           </div>
           <div class="detail-stats">
             <span>id: ${esc(d.id)}</span>
@@ -1916,6 +1951,7 @@
       $('compareWithBtn').addEventListener('click', () => {
         enterDiffMode(d.id);
       });
+      $('deleteReqBtn').addEventListener('click', () => deleteSingleRequest(d.id));
       renderTabContent();
     }
 
@@ -1939,7 +1975,18 @@
           $('copyBodyBtn').addEventListener('click', () => copyText(d.body_base64 || '', 'copyBodyBtn'));
           return;
         }
+        const hasForm = Array.isArray(d.body_form) && d.body_form.length > 0;
         const hasJson = d.body_json !== null && d.body_json !== undefined;
+        if (hasForm) {
+          const rows = d.body_form.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+          bodyEl.innerHTML = `
+            <div class="toolbar"><span>${esc(d.content_type || 'application/x-www-form-urlencoded')} • ${formatBytes(bodySize)}</span>${copyBtn}</div>
+            <table class="kv mb-14">${rows}</table>
+            <pre class="payload">${esc(d.body_text || '')}</pre>
+          `;
+          $('copyBodyBtn').addEventListener('click', () => copyText(d.body_text || '', 'copyBodyBtn'));
+          return;
+        }
         const content = hasJson ? highlightJson(d.body_json) : esc(d.body_text || '');
         bodyEl.innerHTML = `
           <div class="toolbar"><span>${esc(d.content_type || 'text/plain')} • ${formatBytes(bodySize)}</span>${copyBtn}</div>
@@ -2002,6 +2049,7 @@
       if (!state.detail) return;
       const urlInput = $('replayUrl');
       const to = urlInput ? urlInput.value.trim() : '';
+      saveReplayUrl(to);
       const box = $('replayResult');
       const btn = $('replayBtn');
       if (!btn || !box) return;
@@ -2634,6 +2682,7 @@
               </div>
               <div class="header-right">
                 <span class="status-pill ${statusClass(st)}">${st}</span>
+                ${r.echo ? '<span class="pill">echo</span>' : ''}
                 ${delayMs > 0 ? `<span class="pill">${delayMs}ms delay</span>` : ''}
                 ${hasSecret ? '<span class="pill sig-verified">HMAC secret</span>' : ''}
               </div>
@@ -2702,7 +2751,11 @@
       });
 
       es.addEventListener('request', (ev) => {
-        if (state.paused) return;
+        if (state.paused) {
+          state.pausedMissed += 1;
+          $('sseLabel').textContent = `paused (${state.pausedMissed})`;
+          return;
+        }
         const item = JSON.parse(ev.data);
 
         const prevTotal = state.metrics.total;
@@ -2767,6 +2820,45 @@
           renderEmptyDetail('Cleared', 'Send a request to see it appear here.');
         }
       });
+
+      es.addEventListener('deleted', (ev) => {
+        const info = JSON.parse(ev.data || '{}');
+        const goneId = info.id;
+        if (!goneId) return;
+        state.items = state.items.filter((x) => x.id !== goneId);
+        if (state.selectedId === goneId) {
+          state.selectedId = null;
+          state.detail = null;
+          if (!state.diffMode) {
+            if (state.items.length > 0) selectRequest(state.items[0].id);
+            else renderEmptyDetail('Deleted', 'Select another request or wait for new traffic.');
+          }
+        }
+        renderList();
+        fetchHealth();
+      });
+    }
+
+    async function deleteSingleRequest(id) {
+      const res = await apiFetch(`/_api/requests/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res) return;
+      if (!res.ok) {
+        showToast(`Delete failed (${res.status})`, 'err');
+        return;
+      }
+      showToast(`Deleted ${id.slice(0, 6)}`);
+      state.items = state.items.filter((x) => x.id !== id);
+      if (state.selectedId === id) {
+        state.selectedId = null;
+        state.detail = null;
+      }
+      renderList();
+      await fetchHealth();
+      if (state.items.length > 0 && !state.diffMode) {
+        selectRequest(state.items[0].id);
+      } else if (!state.diffMode) {
+        renderEmptyDetail('Deleted', 'Select another request or wait for new traffic.');
+      }
     }
 
     /* ---------------- Event Bindings & Keyboard Shortcuts ---------------- */
@@ -2842,9 +2934,16 @@
 
     $('pauseBtn').addEventListener('click', () => {
       state.paused = !state.paused;
-      $('sseDot').className = state.paused ? 'dot paused' : 'dot';
-      $('sseLabel').textContent = state.paused ? 'paused' : 'live';
-      if (!state.paused) fetchRequests();
+      if (!state.paused) {
+        state.pausedMissed = 0;
+        $('sseDot').className = 'dot';
+        $('sseLabel').textContent = 'live';
+        fetchHealth();
+        fetchRequests();
+      } else {
+        $('sseDot').className = 'dot paused';
+        $('sseLabel').textContent = 'paused';
+      }
     });
 
     $('clearBtn').addEventListener('click', async () => {

@@ -369,6 +369,7 @@ class HookjarHandler(BaseHTTPRequestHandler):
                         "status": r.status,
                         "headers": r.headers,
                         "delay_ms": r.delay_ms,
+                        "echo": r.echo,
                         "has_secret": bool(r.secret),
                         "body_text": body_text,
                         "body_json": body_json,
@@ -473,6 +474,15 @@ class HookjarHandler(BaseHTTPRequestHandler):
                 base_url = f"http://{self.server.config.host}:{self.server.server_port}"
                 detail["curl"] = to_curl(record, base_url=base_url, redact=redact)
                 self._send_json(200, detail, extra_headers=sec_hdrs)
+                return
+
+            if "/" not in req_id and self.command == "DELETE":
+                record = self.server.store.get(req_id)
+                if record is None or not self.server.store.delete(record.id):
+                    self._send_json(404, {"error": "request not found"}, extra_headers=sec_hdrs)
+                    return
+                self.server.broker.publish("deleted", {"id": record.id})
+                self._send_json(200, {"deleted": True, "id": record.id}, extra_headers=sec_hdrs)
                 return
 
         self._send_json(404, {"error": "unknown api endpoint"}, extra_headers=sec_hdrs)
@@ -782,7 +792,30 @@ class HookjarHandler(BaseHTTPRequestHandler):
         elif matched_rule is not None:
             resp_status = matched_rule.status
             resp_headers = sanitize_headers(list(matched_rule.headers.items()))
-            resp_body = matched_rule.body
+            if matched_rule.echo:
+                if not any(k.lower() == "content-type" for k, _ in resp_headers):
+                    resp_headers.append(("Content-Type", "application/json; charset=utf-8"))
+                req_text: str | None = None
+                req_json: Any = None
+                try:
+                    req_text = raw_body.decode("utf-8") if raw_body else ""
+                    if req_text.lstrip().startswith(("{", "[")):
+                        req_json = json.loads(req_text)
+                except (UnicodeDecodeError, ValueError):
+                    pass
+                echo_payload = {
+                    "ok": True,
+                    "echo": True,
+                    "method": self.command,
+                    "path": path,
+                    "query": query,
+                    "headers": [[k, v] for k, v in headers],
+                    "body": req_text,
+                    "json": req_json,
+                }
+                resp_body = json.dumps(echo_payload, ensure_ascii=False).encode("utf-8")
+            else:
+                resp_body = matched_rule.body
         else:
             resp_status = self.server.config.default_status
             resp_headers = sanitize_headers(list(self.server.config.default_headers.items()))

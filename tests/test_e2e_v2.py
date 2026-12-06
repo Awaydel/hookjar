@@ -373,6 +373,110 @@ class TestServerSecurityAndV2(unittest.TestCase):
             srv.server_close()
             store.close()
 
+    def test_echo_rule_form_delete_and_stats_cli(self) -> None:
+        store = RequestStore(":memory:")
+        config = ServerConfig(
+            host="127.0.0.1",
+            port=0,
+            rules=[MockRule(path_prefix="/webhooks/echo", methods=["POST"], status=201, echo=True)],
+        )
+        srv = start_server(config, store)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_port
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+
+            # Echo rule returns parsed request JSON
+            c.request(
+                "POST",
+                "/webhooks/echo?src=ci",
+                body=b'{"hello":"world"}',
+                headers={"Content-Type": "application/json"},
+            )
+            echo_resp = c.getresponse()
+            echo_data = json.loads(echo_resp.read())
+            self.assertEqual(echo_resp.status, 201)
+            self.assertTrue(echo_data["echo"])
+            self.assertEqual(echo_data["json"], {"hello": "world"})
+            self.assertEqual(echo_data["query"], "src=ci")
+
+            # Form-urlencoded payload parses cleanly in detail API with redaction
+            c.request(
+                "POST",
+                "/slack/cmd",
+                body=b"token=xoxb-secret-1&text=%2Fdeploy+prod",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            c.getresponse().read()
+
+            listed = json.loads(
+                (
+                    lambda: (c.request("GET", "/_api/requests"), c.getresponse().read())[1]
+                )()
+            )
+            form_id = listed["requests"][0]["id"]
+            echo_id = listed["requests"][1]["id"]
+
+            c.request("GET", f"/_api/requests/{form_id}?redact=1")
+            form_redacted = json.loads(c.getresponse().read())
+            self.assertEqual(form_redacted["body_form"], [["token", "[REDACTED]"], ["text", "/deploy prod"]])
+
+            c.request("GET", f"/_api/requests/{form_id}?redact=0")
+            form_raw = json.loads(c.getresponse().read())
+            self.assertEqual(form_raw["body_form"], [["token", "xoxb-secret-1"], ["text", "/deploy prod"]])
+
+            # Delete single request via API
+            c.request("DELETE", f"/_api/requests/{echo_id}")
+            del_resp = c.getresponse()
+            del_data = json.loads(del_resp.read())
+            self.assertEqual(del_resp.status, 200)
+            self.assertTrue(del_data["deleted"])
+            self.assertEqual(store.count(), 1)
+
+            c.request("DELETE", "/_api/requests/doesnotexist")
+            missing_resp = c.getresponse()
+            missing_resp.read()
+            self.assertEqual(missing_resp.status, 404)
+            c.close()
+
+            # CLI stats & delete
+            with tempfile.TemporaryDirectory() as tmp:
+                db_path = Path(tmp) / "stats.db"
+                cli_store = RequestStore(db_path)
+                rec = cli_store.add(
+                    method="POST",
+                    path="/hook/a",
+                    query_string="",
+                    remote_addr="127.0.0.1",
+                    headers=[],
+                    body=b"{}",
+                    content_type="application/json",
+                    signature_status="verified",
+                    signature_header="X-Hub-Signature-256",
+                    response_status=200,
+                    response_headers=[],
+                    response_body=b"{}",
+                    duration_ms=2.0,
+                )
+                cli_store.close()
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["stats", "--db", str(db_path), "--json"])
+                self.assertEqual(rc, 0)
+                st = json.loads(buf.getvalue())
+                self.assertEqual(st["total"], 1)
+                self.assertEqual(st["top_paths"], [{"path": "/hook/a", "count": 1}])
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = main(["delete", rec.id[:5], "--db", str(db_path)])
+                self.assertEqual(rc, 0)
+                self.assertEqual(main(["delete", rec.id[:5], "--db", str(db_path)]), 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
