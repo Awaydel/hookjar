@@ -1,0 +1,31 @@
+name: security
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package and security tooling
+        run: python -m pip install --upgrade pip && python -m pip install -e . bandit
+      - name: Dependency integrity check
+        run: python -m pip check
+      - name: Bytecode compilation check
+        run: python -m compileall -q src tests
+      - name: Run Bandit static security scan
+        run: |
+          bandit -r src -ll -ii
+          bandit -r src/hookjar/security.py src/hookjar/forwarder.py -q
+      - name: Run security test suite
+        run: PYTHONPATH=src python -m unittest discover -s tests -p "test_security.py" -v
