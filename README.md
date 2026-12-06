@@ -21,13 +21,13 @@
 
 ## What it does
 
-- **Captures any HTTP request**: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, chunked bodies and raw binary payloads stored in SQLite (WAL mode) or `:memory:` (`--ephemeral`).
+- **Captures any HTTP request**: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, chunked bodies, `x-www-form-urlencoded` forms and raw binary payloads stored in SQLite (WAL mode) or `:memory:` (`--ephemeral`).
 - **Live web UI (`/_ui`)**: Server-Sent Events stream, traffic sparkline, status counters, search/method filters, JSON highlighting, one-click Replay and keyboard shortcuts (`j`/`k`/`/`/`r`).
 - **Provider signature checks**: verifies **GitHub** (`X-Hub-Signature-256`), **Stripe** (`Stripe-Signature` multi-`v1` + timestamp), **Slack** (`X-Slack-Signature`), **Telegram** (`X-Telegram-Bot-Api-Secret-Token`), **GitLab** (`X-Gitlab-Token`) and generic HMAC-SHA256.
 - **Traffic simulator & test sender**: run `hookjar listen --demo`, `hookjar sim --chaos`, or click **Simulate** / **Send Test** in `/_ui` to stream realistic multi-provider webhooks, bad signatures and token leaks locally.
 - **Request diff**: compare any two requests (`hookjar diff A B` or **Diff Mode** in `/_ui`) across headers, query params and sorted JSON bodies.
 - **HAR 1.2 / NDJSON / JSON export**: `hookjar export -f har -o trace.har` for Chrome DevTools, Insomnia or bug reports.
-- **Proxy & mock rules**: forward traffic to `--forward http://localhost:3000` or return custom statuses, headers and delays from `hookjar.example.json`.
+- **Proxy & mock rules**: forward traffic to `--forward http://localhost:3000` or return custom statuses, headers, delays and echo responses (`"echo": true`) from `hookjar.example.json`.
 
 ## Security
 
@@ -88,6 +88,8 @@ hookjar diff A B Compare headers, query params and JSON body between two request
 hookjar replay   Re-send a captured request to --to URL
 hookjar curl ID  Export as a shell-quoted curl command (--reveal to include secrets)
 hookjar export   Export traffic as HAR 1.2, JSON or NDJSON (-f har -o out.har)
+hookjar stats    Print summary counts, avg latency and top paths
+hookjar delete   Delete a single request by ID or unique prefix
 hookjar clear    Delete all stored requests
 ```
 

@@ -30,6 +30,12 @@ classifiers = [
 [project.scripts]
 hookjar = "hookjar.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/Awaydel/hookjar"
+Repository = "https://github.com/Awaydel/hookjar"
+Issues = "https://github.com/Awaydel/hookjar/issues"
+Security = "https://github.com/Awaydel/hookjar/blob/main/SECURITY.md"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
