@@ -40,6 +40,7 @@ class MockRule:
     body: bytes = b""
     delay_ms: int = 0
     secret: str | None = None
+    echo: bool = False
 
     def matches(self, method: str, path: str) -> bool:
         if self.methods and method.upper() not in self.methods:
@@ -79,6 +80,7 @@ def load_rules(path: str | Path) -> list[MockRule]:
                 body=body_bytes,
                 delay_ms=max(0, int(entry.get("delay_ms", 0))),
                 secret=str(entry["secret"]) if entry.get("secret") else None,
+                echo=bool(entry.get("echo", False)),
             )
         )
     return rules

@@ -20,6 +20,10 @@ class TestRulesAndSignatures(unittest.TestCase):
         exact_rule = MockRule(path_prefix="/health", exact=True)
         self.assertTrue(exact_rule.matches("GET", "/health"))
         self.assertFalse(exact_rule.matches("GET", "/health/live"))
+        self.assertFalse(exact_rule.echo)
+
+        echo_rule = MockRule(path_prefix="/echo", echo=True)
+        self.assertTrue(echo_rule.echo)
 
     def test_load_rules_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -34,18 +38,27 @@ class TestRulesAndSignatures(unittest.TestCase):
                                 "status": 201,
                                 "body": {"created": True},
                                 "secret": "s3cr3t",
-                            }
+                            },
+                            {
+                                "path": "/echo",
+                                "methods": ["post"],
+                                "status": 200,
+                                "echo": True,
+                            },
                         ]
                     }
                 ),
                 encoding="utf-8",
             )
             rules = load_rules(cfg)
-            self.assertEqual(len(rules), 1)
+            self.assertEqual(len(rules), 2)
             self.assertEqual(rules[0].methods, ["POST"])
             self.assertEqual(rules[0].status, 201)
             self.assertEqual(rules[0].secret, "s3cr3t")
+            self.assertFalse(rules[0].echo)
             self.assertIn("application/json", rules[0].headers["Content-Type"])
+            self.assertEqual(rules[1].path_prefix, "/echo")
+            self.assertTrue(rules[1].echo)
 
     def test_verify_hmac_signature(self) -> None:
         body = b'{"ok":true}'

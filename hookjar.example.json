@@ -15,6 +15,12 @@
       }
     },
     {
+      "path": "/webhooks/echo",
+      "methods": ["POST", "PUT"],
+      "status": 200,
+      "echo": true
+    },
+    {
       "path": "/webhooks/slow",
       "methods": ["POST"],
       "status": 200,

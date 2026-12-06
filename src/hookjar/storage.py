@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 from hookjar.rules import detect_provider
 from hookjar.security import (
@@ -85,6 +86,11 @@ class CapturedRequest:
         req_text, req_is_binary, req_json = _decode_payload(raw_body, self.content_type)
         resp_text, resp_is_binary, resp_json = _decode_payload(raw_resp_body, resp_ct)
 
+        body_form: list[list[str]] | None = None
+        if req_text is not None and "application/x-www-form-urlencoded" in self.content_type.lower():
+            form_text = redact_query_string(req_text) if redact else req_text
+            body_form = [[k, v] for k, v in parse_qsl(form_text, keep_blank_values=True)]
+
         data = self.to_summary_dict(redact=redact)
         data.update(
             {
@@ -92,6 +98,7 @@ class CapturedRequest:
                 "signature_header": self.signature_header,
                 "body_text": req_text,
                 "body_json": req_json,
+                "body_form": body_form,
                 "body_is_binary": req_is_binary,
                 "body_base64": base64.b64encode(raw_body).decode("ascii") if req_is_binary else None,
                 "response_headers": [[k, v] for k, v in resp_headers],
@@ -318,21 +325,36 @@ class RequestStore:
                 ).fetchall()
         return [self._row_to_record(r) for r in rows]
 
+    def _find_row_locked(self, req_id: str) -> sqlite3.Row | None:
+        if not req_id:
+            return None
+        row = self._conn.execute("SELECT * FROM requests WHERE id = ?", (req_id,)).fetchone()
+        if row is not None:
+            return row
+
+        # Allow short ID prefixes in CLI commands like `hookjar show a3f9`.
+        escaped = req_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        matches = self._conn.execute(
+            "SELECT * FROM requests WHERE id LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT 2",
+            (f"{escaped}%",),
+        ).fetchall()
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
     def get(self, req_id: str) -> CapturedRequest | None:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM requests WHERE id = ?", (req_id,)).fetchone()
-            if row is not None:
-                return self._row_to_record(row)
+            row = self._find_row_locked(req_id)
+        return self._row_to_record(row) if row is not None else None
 
-            # Allow short ID prefixes in CLI commands like `hookjar show a3f9`.
-            matches = self._conn.execute(
-                "SELECT * FROM requests WHERE id LIKE ? ORDER BY seq DESC LIMIT 2",
-                (f"{req_id}%",),
-            ).fetchall()
-
-        if len(matches) == 1:
-            return self._row_to_record(matches[0])
-        return None
+    def delete(self, req_id: str) -> bool:
+        with self._lock:
+            row = self._find_row_locked(req_id)
+            if row is None:
+                return False
+            cur = self._conn.execute("DELETE FROM requests WHERE id = ?", (row["id"],))
+            self._conn.commit()
+            return (cur.rowcount or 0) > 0
 
     def count(self) -> int:
         with self._lock:
@@ -354,6 +376,16 @@ class RequestStore:
                 FROM requests
                 """
             ).fetchone()
+            top_rows = self._conn.execute(
+                """
+                SELECT path, COUNT(*) AS c
+                FROM requests
+                GROUP BY path
+                ORDER BY c DESC, path ASC
+                LIMIT 5
+                """
+            ).fetchall()
+        top_paths = [{"path": str(r["path"]), "count": int(r["c"])} for r in top_rows]
         if row is None:
             return {
                 "total": 0,
@@ -363,6 +395,7 @@ class RequestStore:
                 "avg_duration_ms": 0.0,
                 "verified_signatures": 0,
                 "mismatch_signatures": 0,
+                "top_paths": top_paths,
             }
         return {
             "total": int(row["total"] or 0),
@@ -372,6 +405,7 @@ class RequestStore:
             "avg_duration_ms": round(float(row["avg_ms"] or 0.0), 2),
             "verified_signatures": int(row["sig_ok"] or 0),
             "mismatch_signatures": int(row["sig_bad"] or 0),
+            "top_paths": top_paths,
         }
 
     def clear(self) -> int:
